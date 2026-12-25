@@ -1,0 +1,197 @@
+================================================================================
+                    OSI MODEL & SYSTEM DESIGN GUIDE
+================================================================================
+
+The OSI (Open Systems Interconnection) Model is a conceptual framework that
+divides network communication into 7 layers. Each layer provides a service to
+the layer above it and relies on the layer below it. In system design, it gives
+you a mental map for debugging, load balancing, and picking protocols.
+
+--------------------------------------------------------------------------------
+1. THE 7 LAYERS & TCP/IP MAPPING
+--------------------------------------------------------------------------------
+
+    OSI MODEL (Conceptual)        PDU          TCP/IP MODEL (Practical)
+  +------------------------+  +---------+    +------------------------+
+  | 7. Application         |  |  Data   |    |                        |
+  | 6. Presentation        |  |  Data   | -> |      Application       |
+  | 5. Session             |  |  Data   |    |   (HTTP, DNS, TLS)     |
+  +------------------------+  +---------+    +------------------------+
+  | 4. Transport           |  | Segment | -> |       Transport        |
+  |                        |  | /Datagrm|    |      (TCP / UDP)       |
+  +------------------------+  +---------+    +------------------------+
+  | 3. Network             |  | Packet  | -> |       Internet         |
+  |                        |  |         |    |        (IP)            |
+  +------------------------+  +---------+    +------------------------+
+  | 2. Data Link           |  |  Frame  | -> |                        |
+  | 1. Physical            |  |  Bits   |    |     Network Access     |
+  +------------------------+  +---------+    +------------------------+
+  * PDU = Protocol Data Unit
+
+--------------------------------------------------------------------------------
+2. ENCAPSULATION & DECAPSULATION (DOWN & UP THE STACK)
+--------------------------------------------------------------------------------
+
+As data leaves your laptop, each layer wraps the payload with its own header
+(Encapsulation). At the server, each layer strips off its header and passes the
+remaining payload upward (Decapsulation).
+
+  SENDER (Browser)                                   RECEIVER (Server)
+  [ HTTP Request ]          (Layer 7)                [ HTTP Request ]
+         |                                                  ^
+         v                                                  |
+  [ TCP Hdr | Data ]        (Layer 4: Segment)       [ TCP Hdr | Data ]
+         |                                                  ^
+         v                                                  |
+  [ IP Hdr | TCP | Data ]   (Layer 3: Packet)        [ IP Hdr | TCP | Data ]
+         |                                                  ^
+         v                                                  |
+  [ Eth | IP | TCP | Data ] (Layer 2: Frame)         [ Eth | IP | TCP | Data ]
+         |                                                  ^
+         v                                                  |
+  101100101011001... -----> (Layer 1: Bits) -------> 101100101011001...
+                           (Wire / Fiber / Wi-Fi)
+
+--------------------------------------------------------------------------------
+3. LAYER-BY-LAYER BREAKDOWN (SYSTEM DESIGN FOCUS)
+--------------------------------------------------------------------------------
+
+[ LAYER 1: PHYSICAL ]
+  * Job: Moves raw bits (1s and 0s) over a physical medium as electrical,
+         optical, or radio signals.
+  * Tech: Ethernet cables (Cat6), Fiber-optic cables, Wi-Fi radio waves.
+
+[ LAYER 2: DATA LINK ]
+  * Job: Moves data reliably between two devices on the SAME local network
+         (hop-to-hop). Uses MAC addresses (hardware identifiers).
+  * PDU: Frame
+  * Devices: Network Switches, Wi-Fi Access Points.
+  * System Design Note: In cloud infrastructure (AWS/GCP), L2 is mostly
+    abstracted away, though it explains local subnet communication.
+
+[ LAYER 3: NETWORK ]
+  * Job: Routes packets across DIFFERENT networks from source to destination.
+         Uses logical IP addresses (IPv4 / IPv6).
+  * PDU: Packet
+  * Devices: Routers, L3 Firewalls.
+  * Protocols: IP, ICMP (ping), ARP (maps IP -> MAC).
+
+[ LAYER 4: TRANSPORT ]  ("Heart of OSI")
+  * Job: Delivers data to the right APPLICATION on the destination machine
+         using Port Numbers (e.g., 80 for HTTP, 443 for HTTPS, 5432 Postgres).
+  * PDU: Segment (TCP) or Datagram (UDP).
+  * Protocols:
+      - TCP: Connection-oriented, reliable, ordered, uses ACKs & retries.
+             (Used for: Web APIs, Databases, File transfers)
+      - UDP: Connectionless, fast, no ACKs, no ordering guarantee.
+             (Used for: Video calls, Live streaming, Gaming, DNS)
+  * System Design Component: L4 Load Balancer (routes using IP + Port without
+    inspecting HTTP headers; ultra-fast, low CPU overhead).
+
+[ LAYER 5: SESSION ]
+  * Job: Establishes, manages, and terminates logical conversations/sessions
+         between applications (checkpoints, auth state).
+  * Note: Handled by application protocols/frameworks in modern web apps.
+
+[ LAYER 6: PRESENTATION ]
+  * Job: Data translation (JSON/Protobuf/UTF-8), compression (Gzip/Brotli),
+         and encryption/decryption (TLS/SSL).
+  * Note: Often grouped into Layer 4/7 or the application stack in practice.
+
+[ LAYER 7: APPLICATION ]
+  * Job: Closest to the user/code. Defines rules for software communication.
+  * Protocols: HTTP/HTTPS, WebSockets, gRPC, DNS, SMTP, FTP.
+  * System Design Components:
+      - L7 Load Balancer (ALB, NGINX): Routes based on URL path, host, headers.
+      - API Gateways, Reverse Proxies, CDNs, Web Application Firewalls (WAF).
+
+--------------------------------------------------------------------------------
+3.1 WHY MODERN SYSTEMS MERGE OSI LAYERS INTO THE TCP/IP MODEL
+--------------------------------------------------------------------------------
+
+The OSI model (7 layers) was designed as a teaching and conceptual standard in
+the late 1970s/80s. In real-world software engineering and cloud architecture,
+the internet actually runs on the 4-layer (sometimes shown as 5-layer) TCP/IP
+model. Modern systems merge certain OSI layers because:
+
+  1. [ L7 Application + L6 Presentation + L5 Session ]  --->  APPLICATION
+     * Why merged? In modern web apps, one protocol or library usually handles
+       all three jobs together.
+     * Example: When you make an HTTPS call:
+         - Formatting data as JSON/UTF-8 (L6)
+         - Encrypting it with TLS (L6)
+         - Keeping track of login tokens/cookies/sessions (L5)
+         - Defining GET / POST routes (L7)
+       All of this happens inside your application code or web framework
+       (e.g., Spring Boot, Express, HTTP/2/3). Separating them into three
+       different network boxes adds overhead without practical benefit.
+
+  2. [ L4 Transport ]  --->  TRANSPORT (Unchanged)
+     * Stays its own layer because TCP and UDP are core OS-kernel features
+       completely separate from your business logic.
+
+  3. [ L3 Network ]  --->  INTERNET (Unchanged)
+     * Stays its own layer because global routing via IP addresses is the
+       backbone that connects different networks worldwide.
+
+  4. [ L2 Data Link + L1 Physical ]  --->  NETWORK ACCESS (Link)
+     * Why merged? From a software developer's or system designer's perspective,
+       how bits are pushed onto a local cable or Wi-Fi wave is handled by
+       hardware drivers and network interface cards (NICs). Whether it uses
+       copper voltage, fiber light pulses, or Wi-Fi radio frequencies, the OS
+       treats it as one combined "local delivery" step.
+
+  Quick Visual Summary:
+    OSI (7 Layers)                     TCP/IP (4 Layers)
+    [ 7. Application  ] \
+    [ 6. Presentation ]  --->          [ Application    ]
+    [ 5. Session      ] /
+    [ 4. Transport    ]  --->          [ Transport      ]
+    [ 3. Network      ]  --->          [ Internet       ]
+    [ 2. Data Link    ] \
+    [ 1. Physical     ]  --->          [ Network Access ]
+
+  Takeaway for System Design:
+    * Use OSI numbers as vocabulary ("L4 load balancer", "L7 gateway",
+      "L3 routing") because everyone in tech understands them.
+    * Use TCP/IP when thinking about how packets are actually built and sent.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+4. ESSENTIAL NETWORKING & SYSTEM DESIGN FORMULAS
+--------------------------------------------------------------------------------
+
+A. Protocol Overhead & Payload Efficiency
+   When wrapping data in L2/L3/L4 headers, you lose some bandwidth to headers:
+   * Efficiency = (Payload Size / Total Frame Size) * 100%
+   * Typical MTU (Ethernet) = 1500 bytes
+   * MSS (Max Segment Size) = MTU - IP Header (20B) - TCP Header (20B) = 1460 B
+
+B. Total Latency (Packet Delay)
+   * Total Delay = Transmission + Propagation + Queuing + Processing
+   * Transmission Delay = Packet Size (bits) / Link Bandwidth (bps)
+   * Propagation Delay  = Distance (m) / Signal Speed (m/s)
+     (Fiber speed is roughly 2 * 10^8 m/s, ~2/3 the speed of light)
+
+C. Bandwidth-Delay Product (BDP)
+   Measures how many bits can be "in flight" on the network before an ACK
+   arrives. Useful for tuning TCP window sizes:
+   * BDP (bits) = Bandwidth (bps) * Round-Trip Time (RTT in seconds)
+
+D. Effective TCP Throughput (Rough Limit)
+   * Throughput <= TCP Window Size / RTT
+
+--------------------------------------------------------------------------------
+5. TROUBLESHOOTING CHEAT SHEET (BOTTOM-UP)
+--------------------------------------------------------------------------------
+
+  Issue Symptom                      Layer to Check
+  ---------------------------------  -------------------------------------
+  No link / cable unplugged          L1 (Physical)
+  Same Wi-Fi can't reach router      L2 (Data Link / MAC / ARP)
+  "Destination Host Unreachable"     L3 (Network / IP / Routing / Subnet)
+  "Connection Refused" / Timeout     L4 (Transport / Port / L4 Firewall)
+  TLS Certificate / Handshake Error  L5/L6 (Session / Presentation / TLS)
+  HTTP 404, 500, 502 Bad Gateway     L7 (Application / Proxy / Code)
+
+================================================================================
