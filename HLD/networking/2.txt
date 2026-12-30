@@ -1,0 +1,304 @@
+================================================================================
+                     IP ADDRESSES & SYSTEM DESIGN GUIDE
+             (Structured Notes + Diagrams + CIDR & Subnet Formulas)
+================================================================================
+
+Every request in a distributed system—opening a website, calling a microservice,
+or connecting to a database—needs to reach the right destination. IP (Internet
+Protocol) addresses make that global communication possible.
+
+Think of an IP address as a **network location**, not a permanent machine ID.
+A server can have multiple network interfaces (each with its own IP), and a
+container/pod often gets a brand-new IP every time it restarts.
+
+--------------------------------------------------------------------------------
+1. WHAT AN IP ADDRESS REPRESENTS (IP vs MAC)
+--------------------------------------------------------------------------------
+
+Every IP packet carries two addresses:
+  * Source IP:      Where the packet came from (so the reply knows where to go).
+  * Destination IP: Where the packet should ultimately be delivered.
+
+  [ Client ] ----(src: 10.0.5.7 | dst: 192.168.1.10)----> [ Router ]
+                                                               |
+  [ Server ] <---(src: 10.0.5.7 | dst: 192.168.1.10)---- [ Router ]
+
+  IP vs MAC Quick Reminder:
+    * MAC Address (L2): Hardware ID used for ONE local hop (laptop -> router).
+                        Changes at EVERY router hop.
+    * IP Address  (L3): Logical location used across DIFFERENT networks.
+                        Usually stays the same end-to-end (unless rewritten by
+                        a NAT gateway or proxy).
+
+--------------------------------------------------------------------------------
+2. IPv4 ADDRESSES & THE SHORTAGE
+--------------------------------------------------------------------------------
+
+An IPv4 address is 32 bits long, written as 4 decimal numbers (0-255) separated
+by dots (each number = 8 bits = 1 octet):
+
+    192  .  168  .   1   .  10
+  (8 bit) (8 bit) (8 bit) (8 bit)   --->  Total = 32 bits
+
+  * Total possible IPv4 addresses: 2^32 = ~4.3 billion (4,294,967,296).
+  * Not all are public—some ranges are reserved for private networks, etc.
+  * Free public IPv4 pools ran out in the 2010s. The internet survives today
+    mainly because of: Private IPs + NAT Network Address Translation + gradual adoption of IPv6.
+
+--------------------------------------------------------------------------------
+PRIVATE IPs (USED TODAY - E.G. YOUR HOME WI-FI)
+--------------------------------------------------------------------------------
+When you connect your laptop or phone to your home Wi-Fi, your router hands
+your device ONE Private IP from one of these 3 reserved ranges:
+
+  * 192.168.0.0 - 192.168.255.255  --> Used by most home Wi-Fi routers
+                                       (e.g., your laptop gets 192.168.1.5)
+  * 10.0.0.0    - 10.255.255.255   --> Used by big offices & Cloud VPCs (AWS)
+  * 172.16.0.0  - 172.31.255.255   --> Used by Docker / containers / offices
+
+Important: You can't use these on the open internet. Every home in the world
+can reuse 192.168.1.5 inside its own house without clashing!
+
+--------------------------------------------------------------------------------
+3. NETWORK vs HOST PORTIONS & LONGEST PREFIX MATCH
+--------------------------------------------------------------------------------
+
+An IPv4 address is split into two logical parts:
+  * Network portion: Identifies WHICH network the address belongs to.
+  * Host portion:    Identifies a SPECIFIC device/pod inside that network.
+
+  Example: 192.168.1.10/24  (The "/24" is the prefix length)
+
+  +-----------------------------------+-----------+
+  |      Network Portion (24 bits)    | Host (8b) |
+  |         192 . 168 . 1             |   .10     |
+  +-----------------------------------+-----------+
+    Network: 192.168.1.0/24           Host .10 inside it
+
+  Longest Prefix Match (How Routers Pick a Route):
+    Instead of storing billions of single-IP routes, routers store prefixes.
+    If multiple routes match a destination IP, the router picks the MOST
+    SPECIFIC one (the longest prefix, e.g., /24 beats /16, and /0 is the
+    catch-all default route used only if nothing else matches).
+
+--------------------------------------------------------------------------------
+LONGEST PREFIX MATCH (HOW ROUTERS PICK A ROUTE)
+--------------------------------------------------------------------------------
+
+WHY NOT JUST MATCH 24 BITS EVERY TIME?
+  Because a router doesn't have a /24 rule for every network on Earth. Storing
+  millions of tiny /24 routes would be too huge. Instead, routers store a MIX
+  of broad rules (like /0 or /16) and specific exceptions (like /24).
+
+  When a packet arrives, the router checks ALL its rules to see which ones
+  match the Destination IP. If more than one rule matches, it picks the MOST
+  SPECIFIC rule (the one with the biggest /number = longest prefix matched).
+
+CONCRETE EXAMPLE:
+  Imagine a company router has just 3 rules in its routing table:
+    * 0.0.0.0/0   --> Send to ISP (Internet)     [catch-all: matches anything]
+    * 10.0.0.0/16 --> Send to Main Office        [matches any 10.0.x.x]
+    * 10.0.1.0/24 --> Send to Finance Team       [matches any 10.0.1.x]
+
+  Now watch where 3 different packets go:
+
+  1) Packet to 10.0.1.50 (Finance Laptop):
+       - Matches 0.0.0.0/0   (0 bits matched)
+       - Matches 10.0.0.0/16 (16 bits matched: "10.0")
+       - Matches 10.0.1.0/24 (24 bits matched: "10.0.1")
+       --> WINNER: 10.0.1.0/24 (Finance Team) because 24 is the longest match!
+
+  2) Packet to 10.0.99.50 (Some other office floor):
+       - Matches 0.0.0.0/0   (0 bits matched)
+       - Matches 10.0.0.0/16 (16 bits matched: "10.0")
+       - Does NOT match 10.0.1.0/24
+       --> WINNER: 10.0.0.0/16 (Main Office) because 16 is the longest match!
+
+  3) Packet to 142.250.190.46 (Google.com):
+       - Matches 0.0.0.0/0   (0 bits matched)
+       - Does NOT match /16 or /24
+       --> WINNER: 0.0.0.0/0 (ISP / Internet) — fallback when nothing else fits!
+
+--------------------------------------------------------------------------------
+3.1 HISTORICAL NOTE: CLASSFUL IPv4 (CLASSES A, B, C) vs. CIDR
+--------------------------------------------------------------------------------
+
+Before the 1990s, when a company wanted PUBLIC IP addresses from the internet
+authority, they could only be handed out in 3 rigid network sizes called
+Classes (A, B, and C).
+
+Important: There is NOT just one Class C network in the world! There are
+MILLIONS of Class C networks—each Class C block simply holds 256 IPs.
+
+  +---------+--------+-------------------+---------------------+---------------+
+  |  Class  | Prefix | IPs PER Network   | # of Such Networks  | Example Block |
+  +---------+--------+-------------------+---------------------+---------------+
+  | Class A |  /8    | 16,777,216 IPs    |         128         | 12.0.0.0/8    |
+  | Class B |  /16   |     65,536 IPs    |      16,384         | 128.10.0.0/16 |
+  | Class C |  /24   |        256 IPs    |   2,097,152         | 198.51.100/24 |
+  +---------+--------+-------------------+---------------------+---------------+
+
+EXAMPLE (HOW MULTIPLE COMPANIES GET CLASS C BLOCKS):
+  * Company A gets one Class C block:  198.51.100.0  -> 198.51.100.255 (256 IPs)
+  * Company B gets another Class C:    203.0.113.0   -> 203.0.113.255  (256 IPs)
+  * Company C gets another Class C:    192.0.2.0     -> 192.0.2.255    (256 IPs)
+
+  (All three companies have DIFFERENT public IPs, so nobody collides!)
+
+WHY CLASSES WERE REPLACED BY CIDR IN THE 1990s:
+  Suppose Company D needed 500 public IPs for its servers:
+    * 1 Class C (256 IPs) was too small.
+    * 1 Class B (65,536 IPs) was way too big -> ~65,000 public IPs locked to
+      Company D and sitting empty/wasted!
+
+  CIDR fixed this by letting authorities hand out custom-sized blocks (such as
+  a /23 = 512 IPs) instead of forcing everyone into /8, /16, or /24 boxes.
+
+Note: Classes (A, B, C) are about PUBLIC IP block sizes from the 1980s. They
+are NOT the same as Private IPs (10.x, 172.16.x, 192.168.x), which are free
+for anyone to reuse inside their own home Wi-Fi or company VPC today.
+
+--------------------------------------------------------------------------------
+4. CIDR NOTATION & SUBNETTING FORMULAS
+--------------------------------------------------------------------------------
+
+CIDR (Classless Inter-Domain Routing) writes a block of IPs as:  <IP>/<prefix>
+
+  Core Formulas:
+    * Host Bits              = 32 - Prefix Length
+    * Total Addresses        = 2^(32 - Prefix Length)
+    * Usable IPs (Standard)  = Total Addresses - 2
+                               (1st = Network address, Last = Broadcast address)
+    * Usable IPs (AWS VPC)   = Total Addresses - 5
+                               (AWS reserves 5 IPs in every subnet)
+    * Exception: /32 identifies exactly 1 IP address (no "minus 2" rule).
+
+  Quick Reference Table:
+  +--------+------------------+-----------------+------------------------------+
+  |  CIDR  |   Subnet Mask    | Total Addresses | Typical Use                  |
+  +--------+------------------+-----------------+------------------------------+
+  |  /16   | 255.255.0.0      |     65,536      | Whole VPC / corporate net    |
+  |  /20   | 255.255.240.0    |      4,096      | Medium env / subnet range    |
+  |  /24   | 255.255.255.0    |        256      | Standard subnet (254 usable) |
+  |  /28   | 255.255.255.240  |         16      | Small isolated segment       |
+  |  /32   | 255.255.255.255  |          1      | Exact single IP / FW rule    |
+  +--------+------------------+-----------------+------------------------------+
+
+  Rule of Thumb: Every +1 added to the prefix HALVES the address block!
+  Example: Splitting 192.168.1.0/24 (256 IPs) into two /25 subnets:
+    -> 192.168.1.0/25    (192.168.1.0   to 192.168.1.127  | 128 IPs)
+    -> 192.168.1.128/25  (192.168.1.128 to 192.168.1.255  | 128 IPs)
+
+  Worked Example: 10.0.0.0/20
+    * Host bits = 32 - 20 = 12
+    * Total IPs = 2^12 = 4,096
+    * Full range: 10.0.0.0 to 10.0.15.255
+    * Usable range (traditional): 10.0.0.1 to 10.0.15.254
+
+Note: A subnet mask is just the older, decimal way of writing the /prefix length (like /24). 
+It uses 255s (all 1s in binary) to say "this part of the IP is locked as the Network portion" and 0s to say 
+"this part is free for Devices/Hosts."
+
+--------------------------------------------------------------------------------
+5. SUBNETS & CLOUD VPC ARCHITECTURE
+--------------------------------------------------------------------------------
+
+A subnet (subnetwork) is a smaller network carved out of a larger CIDR block.
+In cloud environments (AWS VPC, GCP VPC, Azure VNet), you split a VPC into
+public and private subnets for organization, routing, and security:
+
+  +----------------------- VPC: 10.0.0.0/16 -----------------------+
+  |                                                                |
+  |  [ Public Subnet: 10.0.1.0/24 ]  (has route to Internet GW)    |
+  |    Internet <--> [ Load Balancer ]                             |
+  |                         |                                      |
+  |  [ Private Subnet: 10.0.2.0/24 ] (NO direct internet route)    |
+  |    [ App Server: 10.0.2.10 ]  [ App Server: 10.0.2.11 ]        |
+  |                         |                                      |
+  |  [ Private Subnet: 10.0.3.0/24 ] (only accepts from App subnet)|
+  |    [ Database: 10.0.3.5 ]                                      |
+  +----------------------------------------------------------------+
+
+  Note: Separate subnets alone DO NOT secure resources—you still need route
+  tables, security groups/firewalls, and NACLs to enforce rules.
+
+  2 Expensive CIDR Planning Mistakes to Avoid:
+    1. Overlapping CIDRs: If two VPCs both use 10.0.0.0/16, peering or VPN
+       connections between them break/become hard because IPs collide.
+    2. Subnets Too Small: Running out of IPs as you scale—especially common
+       in Kubernetes clusters where pods eat up IP addresses quickly.
+
+--------------------------------------------------------------------------------
+6. PUBLIC vs PRIVATE IP ADDRESSES (RFC 1918)
+--------------------------------------------------------------------------------
+
+  * Public IP:  Routable on the open internet. Unique worldwide.
+                (Assigned via regional registries, ISPs, cloud providers.)
+  * Private IP: Used ONLY inside internal/local networks. Cannot be routed
+                directly on the public internet.
+
+  RFC 1918 Private IPv4 Ranges:
+  +------------------------------+---------------+------------+----------------+
+  |            Range             |     CIDR      |  IP Count  | Common Use     |
+  +------------------------------+---------------+------------+----------------+
+  | 10.0.0.0   - 10.255.255.255  | 10.0.0.0/8    | 16,777,216 | Cloud VPCs     |
+  | 172.16.0.0 - 172.31.255.255  | 172.16.0.0/12 |  1,048,576 | Containers/Ent |
+  | 192.168.0.0- 192.168.255.255 | 192.168.0.0/16|     65,536 | Home / Office  |
+  +------------------------------+---------------+------------+----------------+
+
+  Your laptop and your neighbor's laptop can BOTH have 192.168.1.10 because
+  they live behind separate routers.
+
+  Security Reminder: A public IP only means a machine is REACHABLE, not safe.
+  Security still depends on firewalls, auth, and application code.
+
+--------------------------------------------------------------------------------
+7. NAT (NETWORK ADDRESS TRANSLATION)
+--------------------------------------------------------------------------------
+
+If private IPs can't be routed on the public internet, how does a private app
+server call an external API or download updates? Through a NAT Gateway!
+
+  [ Private Subnet ]             [ Public Subnet ]
+  App 1 (10.0.2.10:51000) --\
+  App 2 (10.0.2.11:51000) ---+--> [ NAT Gateway ] ---> External API
+  App 3 (10.0.2.12:52010) --/     (203.0.113.20)
+
+  NAT Translation Table (rewrites Private IP:Port -> Public IP:Unique Port):
+  +-------------------------+-------------------------+
+  |     Private Source      |      Public Source      |
+  +-------------------------+-------------------------+
+  | 10.0.2.10 : 51000       | 203.0.113.20 : 40000    |
+  | 10.0.2.11 : 51000       | 203.0.113.20 : 40001    |
+  | 10.0.2.12 : 52010       | 203.0.113.20 : 40002    |
+  +-------------------------+-------------------------+
+
+  When the reply returns to 203.0.113.20:40001, the NAT gateway looks up port
+  40001 in its table and forwards the reply right back to 10.0.2.11:51000.
+
+  Same concept powers your home Wi-Fi router: your phone, laptop, and TV all
+  share one single public IP from your ISP.
+
+--------------------------------------------------------------------------------
+8. IPv6 & MODERN ADOPTION (DUAL-STACK)
+--------------------------------------------------------------------------------
+
+"4" and "6" are VERSION numbers, NOT byte counts! (IPv5 was experimental.)
+  * IPv4 (Version 4):  32 bits  =  4 bytes   (~4.3 billion addresses)
+  * IPv6 (Version 6): 128 bits  = 16 bytes   (~3.4 x 10^38 addresses)
+
+Format (8 groups of 4 hex digits separated by colons; each group = 16 bits):
+  Full:       2001:0db8:0000:0000:0000:0000:0000:0001
+  Shortened:  2001:db8::1  (drop leading zeros; replace one run of 0s with ::)
+
+Key Benefits Beyond Size:
+  * Every device/container can get a unique global IP (less reliance on NAT).
+  * Simple subnetting: standard subnets are usually /64.
+  * Auto-configuration (SLAAC) without needing a DHCP server.
+
+Modern Day (Dual-Stack):
+  * Devices and servers run BOTH IPv4 and IPv6 side by side.
+  * Browser tries IPv6 first, falls back to IPv4 in ms if unavailable.
+  * Mobile networks (e.g., Jio/Airtel 5G) -> heavily IPv6 (~72% in India).
+  * Internal Cloud VPCs / Docker / K8s    -> mostly IPv4 (simpler to read/debug).
+--------------------------------------------------------------------------------
